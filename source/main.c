@@ -1,5 +1,5 @@
 /*
- * Wii Tube Channel Installer v1.0.0
+ * Wii Tube Channel Installer v1.0.1
  * Installs or uninstalls the Wii Tube Forwarder channel (WTUB) safely on Wii.
  *
  * - Refuses to write a Wii channel WAD on Wii U vWii (brick protection).
@@ -11,6 +11,8 @@
 #include <ogcsys.h>
 #include <wiiuse/wpad.h>
 #include <fat.h>
+#include <sdcard/wiisd_io.h>
+#include <ogc/usbstorage.h>
 
 #include <malloc.h>
 #include <stdbool.h>
@@ -99,6 +101,28 @@ static const char *find_first_existing(const char **list, size_t count) {
     return NULL;
 }
 
+static bool sd_mounted = false;
+static bool usb_mounted = false;
+
+static void mount_storage(void) {
+    fatUnmount("sd");
+    fatUnmount("usb");
+    fatInitDefault();
+
+    sd_mounted = fatMountSimple("sd", &__io_wiisd);
+    if (!sd_mounted) {
+        sd_mounted = file_exists("sd:/apps/wiitube/boot.dol") ||
+                     file_exists("sd:/wad/WiiTube_Forwarder_WTUB.wad");
+    }
+
+    usb_mounted = fatMountSimple("usb", &__io_usbstorage);
+    if (!usb_mounted) {
+        /* Some USB flash drives need a moment to wake under IOS58. */
+        usleep(250000);
+        usb_mounted = fatMountSimple("usb", &__io_usbstorage);
+    }
+}
+
 static bool is_wtub_installed(void) {
     uint32_t count = 0;
     s32 ret = ES_GetTitleContentsCount(WTUB_TITLE_ID, &count);
@@ -117,13 +141,14 @@ static void read_buttons(uint32_t *pressed) {
     if ((w & WPAD_BUTTON_A)    || (g & PAD_BUTTON_A))     out |= 4U;
     if ((w & WPAD_BUTTON_B)    || (g & PAD_BUTTON_B))     out |= 8U;
     if ((w & WPAD_BUTTON_HOME) || (g & PAD_BUTTON_START)) out |= 16U;
+    if ((w & WPAD_BUTTON_1)    || (g & PAD_BUTTON_X))     out |= 32U;
 
     *pressed = out;
 }
 
 static bool confirm_prompt(const char *title, const char *line1, const char *line2) {
     printf("\x1b[2J\x1b[H");
-    printf("\x1b[41;37m  Wii Tube Channel Installer v1.0.0  \x1b[40;37m\n\n");
+    printf("\x1b[41;37m  Wii Tube Channel Installer v1.0.1  \x1b[40;37m\n\n");
     printf("\x1b[33m%s\x1b[37m\n\n", title);
     printf("%s\n", line1);
     if (line2) printf("%s\n", line2);
@@ -353,7 +378,7 @@ int main(int argc, char **argv) {
     (void)argv;
 
     init_video();
-    fatInitDefault();
+    mount_storage();
 
     const bool vwii = is_vwii();
     const bool ahb  = has_ahbprot();
@@ -371,12 +396,15 @@ int main(int argc, char **argv) {
         const bool installed = is_wtub_installed();
 
         printf("\x1b[2J\x1b[H");
-        printf("\x1b[41;37m  Wii Tube Channel Installer v1.0.0  \x1b[40;37m\n\n");
+        printf("\x1b[41;37m  Wii Tube Channel Installer v1.0.1  \x1b[40;37m\n\n");
 
         printf("Console:   %s\n", vwii ? "\x1b[31mWii U (vWii) - BLOCKED\x1b[37m" : "\x1b[32mOriginal Wii\x1b[37m");
         printf("AHBPROT:   %s\n", ahb  ? "\x1b[32mEnabled\x1b[37m" : "\x1b[33mDisabled\x1b[37m");
-        printf("Wii Tube:  %s\n", app_path ? app_path : "\x1b[33mNot found (sd:/apps/wiitube/boot.dol)\x1b[37m");
-        printf("WTUB WAD:  %s\n", wad_path ? wad_path : "\x1b[33mNot found (sd:/wad/WiiTube_Forwarder_WTUB.wad)\x1b[37m");
+        printf("Storage:   SD %s  |  USB %s\n",
+               sd_mounted  ? "\x1b[32mReady\x1b[37m" : "\x1b[33m--\x1b[37m",
+               usb_mounted ? "\x1b[32mReady\x1b[37m" : "\x1b[33m--\x1b[37m");
+        printf("Wii Tube:  %s\n", app_path ? app_path : "\x1b[33mNot found (sd:/ or usb:/apps/wiitube/boot.dol)\x1b[37m");
+        printf("WTUB WAD:  %s\n", wad_path ? wad_path : "\x1b[33mNot found (sd:/ or usb:/wad/WiiTube_Forwarder_WTUB.wad)\x1b[37m");
         printf("Channel:   %s\n\n", installed ? "\x1b[32mInstalled\x1b[37m" : "\x1b[37mNot installed\x1b[37m");
 
         printf("Safety: Always have BootMii + Priiloader installed first.\n\n");
@@ -389,7 +417,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        printf("\nD-Pad: Move   [A]: Select   [HOME/START]: Exit\n");
+        printf("\nD-Pad: Move  [A]: Select  [1/X]: Refresh SD/USB  [HOME]: Exit\n");
 
         uint32_t btn = 0;
         while (btn == 0) {
@@ -397,6 +425,10 @@ int main(int argc, char **argv) {
             VIDEO_WaitVSync();
         }
 
+        if (btn & 32U) {
+            mount_storage();
+            continue;
+        }
         if (btn & 1U) cursor = (cursor + 2) % 3;
         if (btn & 2U) cursor = (cursor + 1) % 3;
         if (btn & 16U) break;

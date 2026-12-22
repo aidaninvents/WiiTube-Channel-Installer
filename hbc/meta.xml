@@ -2,9 +2,9 @@
 <app version="1">
   <name>Wii Tube Channel Installer</name>
   <coder>aidaninvents</coder>
-  <version>1.0.0</version>
+  <version>1.0.1</version>
   <release_date>20261222000000</release_date>
   <short_description>Install/uninstall Wii Tube channel (WTUB)</short_description>
-  <long_description>Safe Homebrew Channel installer and uninstaller for the Wii Tube Forwarder channel (Title ID: WTUB). Original Wii only; automatically blocks vWii to prevent bricks. Reads sd:/wad/WiiTube_Forwarder_WTUB.wad.</long_description>
+  <long_description>Safe Homebrew Channel installer and uninstaller for the Wii Tube Forwarder channel (Title ID: WTUB). Original Wii only; automatically blocks vWii to prevent bricks. Supports SD and USB (sd:/ or usb:/wad/WiiTube_Forwarder_WTUB.wad).</long_description>
   <ahb_access/>
 </app>
