@@ -19,7 +19,7 @@ CFLAGS		:=	-g -O2 -Wall $(MACHDEP) $(INCLUDE)
 CXXFLAGS	:=	$(CFLAGS)
 LDFLAGS		:=	-g $(MACHDEP) -Wl,-Map,$(notdir $@).map
 
-LIBS		:=	-lfat -logc -lm
+LIBS		:=	-lwiiuse -lbte -lfat -logc -lm
 LIBDIRS		:=	$(PORTLIBS)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
