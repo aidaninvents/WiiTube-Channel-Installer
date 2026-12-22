@@ -1,0 +1,40 @@
+name: Build Wii Tube Channel Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build Installer DOL
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/extremscorner/libogc2:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile boot.dol
+        run: |
+          make -j1
+          ls -lh boot.dol
+
+      - name: Package WiiTubeChannelInstaller.zip
+        run: |
+          mkdir -p pkg/apps/wiitube-installer
+          cp boot.dol pkg/apps/wiitube-installer/boot.dol
+          cp hbc/icon.png pkg/apps/wiitube-installer/icon.png
+          cp hbc/meta.xml pkg/apps/wiitube-installer/meta.xml
+          cd pkg
+          zip -r9 ../WiiTubeChannelInstaller.zip apps/
+          cd ..
+          ls -lh WiiTubeChannelInstaller.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiiTubeChannelInstaller
+          path: WiiTubeChannelInstaller.zip
