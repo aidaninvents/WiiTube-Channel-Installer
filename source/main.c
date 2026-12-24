@@ -1,8 +1,11 @@
 /*
- * Wii Tube Channel Installer v1.1.0
+ * Wii Tube Channel Installer v1.2.0
  * 1-click Homebrew Channel installer for the Wii Tube Forwarder channel (WTUB).
  *
- * - Embeds Wii Tube - WTUB.wad directly inside boot.dol (no sd:/wad/ file needed).
+ * - Embeds Wii Tube - WTUB.wad directly inside boot.dol (also supports an
+ *   optional WTUB WAD at sd:/wad/Wii_Tube.wad or usb:/wad/Wii_Tube.wad).
+ * - Uses in-memory AHBPROT runtime IOS patching (libruntimeiospatch) so
+ *   custom-signed WTUB WADs install on stock IOS58 without flashing cIOS.
  * - Refuses to write a Wii channel WAD on Wii U vWii (brick protection).
  * - Verifies Title ID matches WTUB (0x0001000157545542) before touching NAND.
  * - Contains NO Wii Common Key; IOS performs all content decryption natively.
@@ -23,6 +26,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "runtimeiospatch.h"
+
 extern const u8 wtub_wad[];
 extern const u8 wtub_wad_end[];
 
@@ -38,6 +43,18 @@ static const char *APP_CANDIDATES[] = {
     "usb:/apps/wiitube/boot.dol",
     "usb1:/apps/wiitube/boot.dol",
 };
+
+static const char *WAD_CANDIDATES[] = {
+    "sd:/wad/Wii_Tube.wad",
+    "sd:/wad/Wii Tube - WTUB.wad",
+    "sd:/wad/WiiTube_Forwarder_WTUB.wad",
+    "usb:/wad/Wii_Tube.wad",
+    "usb:/wad/Wii Tube - WTUB.wad",
+    "usb:/wad/WiiTube_Forwarder_WTUB.wad",
+};
+
+static bool ios_patched = false;
+static int ios_patch_count = 0;
 
 static inline uint16_t be16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
@@ -82,6 +99,43 @@ static bool is_vwii(void) {
 
 static bool has_ahbprot(void) {
     return (*(volatile uint32_t *)0xCD800064U == 0xFFFFFFFFU);
+}
+
+static int apply_ios_patches(bool verbose) {
+    if (ios_patched) return ios_patch_count;
+    if (!has_ahbprot()) return ERROR_AHBPROT;
+
+    s32 ret = IosPatch_RUNTIME(true, true, false, false, verbose);
+    if (ret > 0) {
+        ios_patched = true;
+        ios_patch_count = (int)ret;
+    }
+    return (int)ret;
+}
+
+static uint8_t *load_external_wad(const char *path, size_t *size_out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0x40 || sz > 32L * 1024L * 1024L) {
+        fclose(f);
+        return NULL;
+    }
+    uint8_t *buf = (uint8_t *)memalign(32, (size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) {
+        free(buf);
+        return NULL;
+    }
+    *size_out = (size_t)sz;
+    return buf;
 }
 
 static bool file_exists(const char *path) {
@@ -141,7 +195,7 @@ static void read_buttons(uint32_t *pressed) {
 
 static bool confirm_prompt(const char *title, const char *line1, const char *line2) {
     printf("\x1b[2J\x1b[H");
-    printf("\x1b[41;37m  Wii Tube Channel Installer v1.1.0  \x1b[40;37m\n\n");
+    printf("\x1b[41;37m  Wii Tube Channel Installer v1.2.0  \x1b[40;37m\n\n");
     printf("\x1b[33m%s\x1b[37m\n\n", title);
     printf("%s\n", line1);
     if (line2) printf("%s\n", line2);
@@ -176,16 +230,46 @@ static void *copy_aligned_blob(const uint8_t *src, uint32_t size, uint32_t *padd
     return buf;
 }
 
-static bool install_embedded_wad(void) {
+static bool install_wtub_wad(const char *ext_wad_path) {
+    uint8_t *ext_wad = NULL;
     const uint8_t *wad = wtub_wad;
     size_t wad_size = (size_t)(wtub_wad_end - wtub_wad);
 
     printf("\x1b[2J\x1b[H");
     printf("\x1b[41;37m  Installing Wii Tube Channel (WTUB)  \x1b[40;37m\n\n");
-    printf("Embedded WAD: %u bytes\n", (unsigned)wad_size);
+
+    if (ext_wad_path) {
+        size_t ext_size = 0;
+        ext_wad = load_external_wad(ext_wad_path, &ext_size);
+        if (ext_wad) {
+            wad = ext_wad;
+            wad_size = ext_size;
+            printf("WAD Source: %s (%u bytes)\n", ext_wad_path, (unsigned)wad_size);
+        } else {
+            printf("\x1b[33mNote:\x1b[37m Failed to read %s, using embedded WAD.\n", ext_wad_path);
+            printf("WAD Source: Embedded (%u bytes)\n", (unsigned)wad_size);
+        }
+    } else {
+        printf("WAD Source: Embedded (%u bytes)\n", (unsigned)wad_size);
+    }
+
+    if (has_ahbprot() && !ios_patched) {
+        printf("\nApplying runtime IOS patches (in memory only)...\n");
+        int p = apply_ios_patches(true);
+        if (p > 0) {
+            printf("\x1b[32mPatched!\x1b[37m (%d patches applied to IOS%d)\n\n", p, IOS_GetVersion());
+        } else {
+            printf("\x1b[33mWarning:\x1b[37m Runtime patch returned %d (continuing anyway)\n\n", p);
+        }
+    } else if (!has_ahbprot()) {
+        printf("\x1b[33mWarning:\x1b[37m AHBPROT is disabled! Stock IOS%d will likely block\n", IOS_GetVersion());
+        printf("         custom-signed WADs. Launch from Homebrew Channel with\n");
+        printf("         the included meta.xml (<ahb_access/>).\n\n");
+    }
 
     if (wad_size < 0x40) {
         printf("\x1b[31mError:\x1b[37m Embedded WAD data is missing.\n");
+        free(ext_wad);
         wait_key(NULL);
         return false;
     }
@@ -199,6 +283,7 @@ static bool install_embedded_wad(void) {
 
     if (hdr_len != 0x20 || certs_len == 0 || tik_len < 0x2A4 || tmd_len < 0x1E4 || data_len == 0) {
         printf("\x1b[31mError:\x1b[37m WAD header fields look invalid.\n");
+        free(ext_wad);
         wait_key(NULL);
         return false;
     }
@@ -211,7 +296,8 @@ static bool install_embedded_wad(void) {
     const uint8_t *data_src  = wad + off;
 
     if (off + data_len > wad_size) {
-        printf("\x1b[31mError:\x1b[37m Embedded WAD appears truncated.\n");
+        printf("\x1b[31mError:\x1b[37m WAD appears truncated.\n");
+        free(ext_wad);
         wait_key(NULL);
         return false;
     }
@@ -225,7 +311,7 @@ static bool install_embedded_wad(void) {
 
     if (!certs || (crl_len && !crl) || !tik || !tmd || !chunk) {
         printf("\x1b[31mError:\x1b[37m Out of memory.\n");
-        free(certs); free(crl); free(tik); free(tmd); free(chunk);
+        free(certs); free(crl); free(tik); free(tmd); free(chunk); free(ext_wad);
         wait_key(NULL);
         return false;
     }
@@ -235,7 +321,7 @@ static bool install_embedded_wad(void) {
     if (tid != WTUB_TITLE_ID) {
         printf("\x1b[31mRefused:\x1b[37m WAD Title ID is 0x%016llX, expected WTUB (0x%016llX).\n",
                (unsigned long long)tid, (unsigned long long)WTUB_TITLE_ID);
-        free(certs); free(crl); free(tik); free(tmd); free(chunk);
+        free(certs); free(crl); free(tik); free(tmd); free(chunk); free(ext_wad);
         wait_key(NULL);
         return false;
     }
@@ -249,10 +335,11 @@ static bool install_embedded_wad(void) {
     if (ret < 0) {
         printf("\x1b[31mES_AddTicket failed:\x1b[37m %d\n", ret);
         if (ret == -2011 || ret == -1022) {
-            printf("Tip: Your active IOS blocked custom-signed WAD install.\n");
-            printf("     Ensure AHBPROT is enabled or use YAWM ModMii Edition.\n");
+            printf("Tip: IOS%d rejected the ticket signature.\n", IOS_GetVersion());
+            printf("     AHBPROT=%s, patches=%d.\n", has_ahbprot() ? "ON" : "OFF", ios_patch_count);
+            printf("     Make sure HBC launches with meta.xml (<ahb_access/>).\n");
         }
-        free(certs); free(crl); free(tik); free(tmd); free(chunk);
+        free(certs); free(crl); free(tik); free(tmd); free(chunk); free(ext_wad);
         wait_key(NULL);
         return false;
     }
@@ -263,7 +350,7 @@ static bool install_embedded_wad(void) {
                            crl ? (signed_blob *)crl : NULL, crl_len);
     if (ret < 0) {
         printf("\x1b[31mES_AddTitleStart failed:\x1b[37m %d\n", ret);
-        free(certs); free(crl); free(tik); free(tmd); free(chunk);
+        free(certs); free(crl); free(tik); free(tmd); free(chunk); free(ext_wad);
         wait_key(NULL);
         return false;
     }
@@ -328,7 +415,7 @@ static bool install_embedded_wad(void) {
         } else {
             printf("\n\x1b[32mSuccess!\x1b[37m Wii Tube Channel (WTUB) is installed!\n");
             printf("\nPress \x1b[32m[A]\x1b[37m to reboot to Wii Menu, or \x1b[31m[B]\x1b[37m to stay here.\n");
-            free(certs); free(crl); free(tik); free(tmd); free(chunk);
+            free(certs); free(crl); free(tik); free(tmd); free(chunk); free(ext_wad);
             for (;;) {
                 uint32_t btn = 0;
                 read_buttons(&btn);
@@ -341,7 +428,7 @@ static bool install_embedded_wad(void) {
         }
     }
 
-    free(certs); free(crl); free(tik); free(tmd); free(chunk);
+    free(certs); free(crl); free(tik); free(tmd); free(chunk); free(ext_wad);
     wait_key(NULL);
     return false;
 }
@@ -349,6 +436,10 @@ static bool install_embedded_wad(void) {
 static void uninstall_wtub(void) {
     printf("\x1b[2J\x1b[H");
     printf("\x1b[41;37m  Uninstalling Wii Tube Channel (WTUB)  \x1b[40;37m\n\n");
+
+    if (has_ahbprot() && !ios_patched) {
+        apply_ios_patches(false);
+    }
 
     s32 r1 = ES_DeleteTitleContent(WTUB_TITLE_ID);
     s32 r2 = ES_DeleteTitle(WTUB_TITLE_ID);
@@ -371,6 +462,10 @@ int main(int argc, char **argv) {
     const bool ahb  = has_ahbprot();
     int cursor = 0;
 
+    if (ahb && !vwii) {
+        apply_ios_patches(false);
+    }
+
     const char *items[3] = {
         "Install Wii Tube Channel (WTUB)",
         "Uninstall Wii Tube Channel (WTUB)",
@@ -379,19 +474,28 @@ int main(int argc, char **argv) {
 
     for (;;) {
         const char *app_path = find_first_existing(APP_CANDIDATES, 3);
+        const char *ext_wad_path = find_first_existing(WAD_CANDIDATES, 6);
         const bool installed = is_wtub_installed();
         const size_t wad_sz = (size_t)(wtub_wad_end - wtub_wad);
 
         printf("\x1b[2J\x1b[H");
-        printf("\x1b[41;37m  Wii Tube Channel Installer v1.1.0  \x1b[40;37m\n\n");
+        printf("\x1b[41;37m  Wii Tube Channel Installer v1.2.0  \x1b[40;37m\n\n");
 
-        printf("Console:   %s\n", vwii ? "\x1b[31mWii U (vWii) - BLOCKED\x1b[37m" : "\x1b[32mOriginal Wii\x1b[37m");
-        printf("AHBPROT:   %s\n", ahb  ? "\x1b[32mEnabled\x1b[37m" : "\x1b[33mDisabled\x1b[37m");
+        printf("Console:   %s  (IOS%d)\n",
+               vwii ? "\x1b[31mWii U (vWii) - BLOCKED\x1b[37m" : "\x1b[32mOriginal Wii\x1b[37m",
+               IOS_GetVersion());
+        printf("AHBPROT:   %s  |  IOS Patch: %s\n",
+               ahb ? "\x1b[32mEnabled\x1b[37m" : "\x1b[33mDisabled\x1b[37m",
+               ios_patched ? "\x1b[32mActive\x1b[37m" : "\x1b[33mOff\x1b[37m");
         printf("Storage:   SD %s  |  USB %s\n",
                sd_mounted  ? "\x1b[32mReady\x1b[37m" : "\x1b[33m--\x1b[37m",
                usb_mounted ? "\x1b[32mReady\x1b[37m" : "\x1b[33m--\x1b[37m");
         printf("Wii Tube:  %s\n", app_path ? app_path : "\x1b[33mNot found (sd:/ or usb:/apps/wiitube/boot.dol)\x1b[37m");
-        printf("WTUB WAD:  \x1b[32mEmbedded (%u bytes)\x1b[37m\n", (unsigned)wad_sz);
+        if (ext_wad_path) {
+            printf("WTUB WAD:  \x1b[36m%s\x1b[37m\n", ext_wad_path);
+        } else {
+            printf("WTUB WAD:  \x1b[32mEmbedded (%u bytes)\x1b[37m\n", (unsigned)wad_sz);
+        }
         printf("Channel:   %s\n\n", installed ? "\x1b[32mInstalled\x1b[37m" : "\x1b[37mNot installed\x1b[37m");
 
         printf("Safety: Always have BootMii + Priiloader installed first.\n\n");
@@ -430,9 +534,9 @@ int main(int argc, char **argv) {
                     wait_key(NULL);
                 } else if (confirm_prompt(
                     "Would you like to install WiiTube Channel to your Wii?",
-                    "This installs the embedded WTUB forwarder channel to Wii NAND.",
+                    ext_wad_path ? ext_wad_path : "Installs the embedded WTUB forwarder channel to Wii NAND.",
                     "Make sure BootMii + Priiloader are installed first.")) {
-                    install_embedded_wad();
+                    install_wtub_wad(ext_wad_path);
                 }
             } else if (cursor == 1) {
                 if (vwii) {
