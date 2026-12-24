@@ -1,9 +1,10 @@
 /*
- * Wii Tube Channel Installer v1.0.1
- * Installs or uninstalls the Wii Tube Forwarder channel (WTUB) safely on Wii.
+ * Wii Tube Channel Installer v1.1.0
+ * 1-click Homebrew Channel installer for the Wii Tube Forwarder channel (WTUB).
  *
+ * - Embeds Wii Tube - WTUB.wad directly inside boot.dol (no sd:/wad/ file needed).
  * - Refuses to write a Wii channel WAD on Wii U vWii (brick protection).
- * - Only accepts WADs whose Title ID matches WTUB (0x0001000157545542).
+ * - Verifies Title ID matches WTUB (0x0001000157545542) before touching NAND.
  * - Contains NO Wii Common Key; IOS performs all content decryption natively.
  */
 
@@ -22,18 +23,15 @@
 #include <string.h>
 #include <unistd.h>
 
+extern const u8 wtub_wad[];
+extern const u8 wtub_wad_end[];
+
 #define WTUB_TITLE_ID   0x0001000157545542ULL
 #define WAD_ALIGN(x)    (((x) + 63U) & ~63U)
 #define CHUNK_SIZE      (64U * 1024U)
 
 static void *xfb = NULL;
 static GXRModeObj *rmode = NULL;
-
-static const char *WAD_CANDIDATES[] = {
-    "sd:/wad/WiiTube_Forwarder_WTUB.wad",
-    "usb:/wad/WiiTube_Forwarder_WTUB.wad",
-    "usb1:/wad/WiiTube_Forwarder_WTUB.wad",
-};
 
 static const char *APP_CANDIDATES[] = {
     "sd:/apps/wiitube/boot.dol",
@@ -74,7 +72,6 @@ static void init_video(void) {
 }
 
 static bool is_vwii(void) {
-    /* On Wii U vWii, IOS512 (00000001-00000200) is always present. */
     int fd = IOS_Open("/title/00000001/00000200/content/title.tmd", 1);
     if (fd >= 0) {
         IOS_Close(fd);
@@ -110,14 +107,10 @@ static void mount_storage(void) {
     fatInitDefault();
 
     sd_mounted = fatMountSimple("sd", &__io_wiisd);
-    if (!sd_mounted) {
-        sd_mounted = file_exists("sd:/apps/wiitube/boot.dol") ||
-                     file_exists("sd:/wad/WiiTube_Forwarder_WTUB.wad");
-    }
+    if (!sd_mounted) sd_mounted = file_exists("sd:/apps/wiitube/boot.dol");
 
     usb_mounted = fatMountSimple("usb", &__io_usbstorage);
     if (!usb_mounted) {
-        /* Some USB flash drives need a moment to wake under IOS58. */
         usleep(250000);
         usb_mounted = fatMountSimple("usb", &__io_usbstorage);
     }
@@ -141,14 +134,14 @@ static void read_buttons(uint32_t *pressed) {
     if ((w & WPAD_BUTTON_A)    || (g & PAD_BUTTON_A))     out |= 4U;
     if ((w & WPAD_BUTTON_B)    || (g & PAD_BUTTON_B))     out |= 8U;
     if ((w & WPAD_BUTTON_HOME) || (g & PAD_BUTTON_START)) out |= 16U;
-    if ((w & WPAD_BUTTON_1)    || (g & PAD_BUTTON_X))     out |= 32U;
+    if ((w & WPAD_BUTTON_1)    || (g & WPAD_BUTTON_X))     out |= 32U;
 
     *pressed = out;
 }
 
 static bool confirm_prompt(const char *title, const char *line1, const char *line2) {
     printf("\x1b[2J\x1b[H");
-    printf("\x1b[41;37m  Wii Tube Channel Installer v1.0.1  \x1b[40;37m\n\n");
+    printf("\x1b[41;37m  Wii Tube Channel Installer v1.1.0  \x1b[40;37m\n\n");
     printf("\x1b[33m%s\x1b[37m\n\n", title);
     printf("%s\n", line1);
     if (line2) printf("%s\n", line2);
@@ -173,78 +166,68 @@ static void wait_key(const char *msg) {
     }
 }
 
-static void *read_blob(FILE *fp, uint32_t size, uint32_t *padded_out) {
+static void *copy_aligned_blob(const uint8_t *src, uint32_t size, uint32_t *padded_out) {
     uint32_t padded = WAD_ALIGN(size);
     void *buf = memalign(32, padded);
     if (!buf) return NULL;
     memset(buf, 0, padded);
-    if (size > 0 && fread(buf, 1, size, fp) != size) {
-        free(buf);
-        return NULL;
-    }
-    uint32_t skip = padded - size;
-    if (skip > 0 && fseek(fp, (long)skip, SEEK_CUR) != 0) {
-        free(buf);
-        return NULL;
-    }
+    if (size > 0) memcpy(buf, src, size);
     if (padded_out) *padded_out = padded;
     return buf;
 }
 
-static void install_wad(const char *wad_path) {
+static bool install_embedded_wad(void) {
+    const uint8_t *wad = wtub_wad;
+    size_t wad_size = (size_t)(wtub_wad_end - wtub_wad);
+
     printf("\x1b[2J\x1b[H");
     printf("\x1b[41;37m  Installing Wii Tube Channel (WTUB)  \x1b[40;37m\n\n");
-    printf("Source: %s\n", wad_path);
+    printf("Embedded WAD: %u bytes\n", (unsigned)wad_size);
 
-    FILE *fp = fopen(wad_path, "rb");
-    if (!fp) {
-        printf("\x1b[31mError:\x1b[37m Could not open WAD file.\n");
+    if (wad_size < 0x40) {
+        printf("\x1b[31mError:\x1b[37m Embedded WAD data is missing.\n");
         wait_key(NULL);
-        return;
+        return false;
     }
 
-    uint8_t hdr[32];
-    if (fread(hdr, 1, sizeof(hdr), fp) != sizeof(hdr)) {
-        printf("\x1b[31mError:\x1b[37m Invalid or truncated WAD header.\n");
-        fclose(fp);
-        wait_key(NULL);
-        return;
-    }
-
-    uint32_t hdr_len   = be32(hdr + 0x00);
-    uint32_t certs_len = be32(hdr + 0x08);
-    uint32_t crl_len   = be32(hdr + 0x0C);
-    uint32_t tik_len   = be32(hdr + 0x10);
-    uint32_t tmd_len   = be32(hdr + 0x14);
-    uint32_t data_len  = be32(hdr + 0x18);
+    uint32_t hdr_len   = be32(wad + 0x00);
+    uint32_t certs_len = be32(wad + 0x08);
+    uint32_t crl_len   = be32(wad + 0x0C);
+    uint32_t tik_len   = be32(wad + 0x10);
+    uint32_t tmd_len   = be32(wad + 0x14);
+    uint32_t data_len  = be32(wad + 0x18);
 
     if (hdr_len != 0x20 || certs_len == 0 || tik_len < 0x2A4 || tmd_len < 0x1E4 || data_len == 0) {
         printf("\x1b[31mError:\x1b[37m WAD header fields look invalid.\n");
-        fclose(fp);
         wait_key(NULL);
-        return;
+        return false;
     }
 
-    if (fseek(fp, (long)WAD_ALIGN(hdr_len), SEEK_SET) != 0) {
-        printf("\x1b[31mError:\x1b[37m Seek failed.\n");
-        fclose(fp);
+    size_t off = WAD_ALIGN(hdr_len);
+    const uint8_t *certs_src = wad + off; off += WAD_ALIGN(certs_len);
+    const uint8_t *crl_src   = crl_len ? (wad + off) : NULL; off += WAD_ALIGN(crl_len);
+    const uint8_t *tik_src   = wad + off; off += WAD_ALIGN(tik_len);
+    const uint8_t *tmd_src   = wad + off; off += WAD_ALIGN(tmd_len);
+    const uint8_t *data_src  = wad + off;
+
+    if (off + data_len > wad_size) {
+        printf("\x1b[31mError:\x1b[37m Embedded WAD appears truncated.\n");
         wait_key(NULL);
-        return;
+        return false;
     }
 
     uint32_t certs_pad = 0, crl_pad = 0, tik_pad = 0, tmd_pad = 0;
-    uint8_t *certs = (uint8_t *)read_blob(fp, certs_len, &certs_pad);
-    uint8_t *crl   = crl_len ? (uint8_t *)read_blob(fp, crl_len, &crl_pad) : NULL;
-    uint8_t *tik   = (uint8_t *)read_blob(fp, tik_len, &tik_pad);
-    uint8_t *tmd   = (uint8_t *)read_blob(fp, tmd_len, &tmd_pad);
+    uint8_t *certs = (uint8_t *)copy_aligned_blob(certs_src, certs_len, &certs_pad);
+    uint8_t *crl   = crl_len ? (uint8_t *)copy_aligned_blob(crl_src, crl_len, &crl_pad) : NULL;
+    uint8_t *tik   = (uint8_t *)copy_aligned_blob(tik_src, tik_len, &tik_pad);
+    uint8_t *tmd   = (uint8_t *)copy_aligned_blob(tmd_src, tmd_len, &tmd_pad);
     uint8_t *chunk = (uint8_t *)memalign(32, CHUNK_SIZE);
 
     if (!certs || (crl_len && !crl) || !tik || !tmd || !chunk) {
-        printf("\x1b[31mError:\x1b[37m Out of memory reading WAD.\n");
+        printf("\x1b[31mError:\x1b[37m Out of memory.\n");
         free(certs); free(crl); free(tik); free(tmd); free(chunk);
-        fclose(fp);
         wait_key(NULL);
-        return;
+        return false;
     }
 
     uint64_t tid = be64(tmd + 0x18C);
@@ -253,17 +236,8 @@ static void install_wad(const char *wad_path) {
         printf("\x1b[31mRefused:\x1b[37m WAD Title ID is 0x%016llX, expected WTUB (0x%016llX).\n",
                (unsigned long long)tid, (unsigned long long)WTUB_TITLE_ID);
         free(certs); free(crl); free(tik); free(tmd); free(chunk);
-        fclose(fp);
         wait_key(NULL);
-        return;
-    }
-
-    if (tmd_len < (uint32_t)(0x1E4 + num_contents * 36U)) {
-        printf("\x1b[31mError:\x1b[37m TMD truncated for %u contents.\n", num_contents);
-        free(certs); free(crl); free(tik); free(tmd); free(chunk);
-        fclose(fp);
-        wait_key(NULL);
-        return;
+        return false;
     }
 
     printf("Title ID: 0x%016llX (WTUB), Contents: %u\n\n", (unsigned long long)tid, num_contents);
@@ -275,13 +249,12 @@ static void install_wad(const char *wad_path) {
     if (ret < 0) {
         printf("\x1b[31mES_AddTicket failed:\x1b[37m %d\n", ret);
         if (ret == -2011 || ret == -1022) {
-            printf("Tip: Your active IOS may block custom-signed WADs.\n");
-            printf("     Install with YAWM ModMii Edition if needed.\n");
+            printf("Tip: Your active IOS blocked custom-signed WAD install.\n");
+            printf("     Ensure AHBPROT is enabled or use YAWM ModMii Edition.\n");
         }
         free(certs); free(crl); free(tik); free(tmd); free(chunk);
-        fclose(fp);
         wait_key(NULL);
-        return;
+        return false;
     }
 
     printf("Starting title install...\n");
@@ -291,11 +264,11 @@ static void install_wad(const char *wad_path) {
     if (ret < 0) {
         printf("\x1b[31mES_AddTitleStart failed:\x1b[37m %d\n", ret);
         free(certs); free(crl); free(tik); free(tmd); free(chunk);
-        fclose(fp);
         wait_key(NULL);
-        return;
+        return false;
     }
 
+    size_t data_off = 0;
     for (uint16_t i = 0; i < num_contents; i++) {
         const uint8_t *cr = tmd + 0x1E4 + (size_t)i * 36U;
         uint32_t cid  = be32(cr + 0x00);
@@ -316,18 +289,21 @@ static void install_wad(const char *wad_path) {
 
         uint32_t remaining = padded;
         while (remaining > 0) {
-            uint32_t to_read = (remaining > CHUNK_SIZE) ? CHUNK_SIZE : remaining;
-            if (fread(chunk, 1, to_read, fp) != to_read) {
-                printf("\x1b[31mError:\x1b[37m Unexpected EOF reading content %08X.\n", cid);
+            uint32_t to_write = (remaining > CHUNK_SIZE) ? CHUNK_SIZE : remaining;
+            if (data_off + to_write > data_len) {
+                printf("\x1b[31mError:\x1b[37m Unexpected end of content data.\n");
                 ret = -1;
                 break;
             }
-            ret = ES_AddContentData(cfd, chunk, to_read);
+            memcpy(chunk, data_src + data_off, to_write);
+            data_off += to_write;
+
+            ret = ES_AddContentData(cfd, chunk, to_write);
             if (ret < 0) {
                 printf("\x1b[31mES_AddContentData failed:\x1b[37m %d\n", ret);
                 break;
             }
-            remaining -= to_read;
+            remaining -= to_write;
         }
 
         if (ret < 0) {
@@ -351,12 +327,23 @@ static void install_wad(const char *wad_path) {
             ES_AddTitleCancel();
         } else {
             printf("\n\x1b[32mSuccess!\x1b[37m Wii Tube Channel (WTUB) is installed!\n");
+            printf("\nPress \x1b[32m[A]\x1b[37m to reboot to Wii Menu, or \x1b[31m[B]\x1b[37m to stay here.\n");
+            free(certs); free(crl); free(tik); free(tmd); free(chunk);
+            for (;;) {
+                uint32_t btn = 0;
+                read_buttons(&btn);
+                if (btn & 4U) {
+                    SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+                }
+                if (btn & (8U | 16U)) return true;
+                VIDEO_WaitVSync();
+            }
         }
     }
 
     free(certs); free(crl); free(tik); free(tmd); free(chunk);
-    fclose(fp);
     wait_key(NULL);
+    return false;
 }
 
 static void uninstall_wtub(void) {
@@ -391,12 +378,12 @@ int main(int argc, char **argv) {
     };
 
     for (;;) {
-        const char *wad_path = find_first_existing(WAD_CANDIDATES, 3);
         const char *app_path = find_first_existing(APP_CANDIDATES, 3);
         const bool installed = is_wtub_installed();
+        const size_t wad_sz = (size_t)(wtub_wad_end - wtub_wad);
 
         printf("\x1b[2J\x1b[H");
-        printf("\x1b[41;37m  Wii Tube Channel Installer v1.0.1  \x1b[40;37m\n\n");
+        printf("\x1b[41;37m  Wii Tube Channel Installer v1.1.0  \x1b[40;37m\n\n");
 
         printf("Console:   %s\n", vwii ? "\x1b[31mWii U (vWii) - BLOCKED\x1b[37m" : "\x1b[32mOriginal Wii\x1b[37m");
         printf("AHBPROT:   %s\n", ahb  ? "\x1b[32mEnabled\x1b[37m" : "\x1b[33mDisabled\x1b[37m");
@@ -404,7 +391,7 @@ int main(int argc, char **argv) {
                sd_mounted  ? "\x1b[32mReady\x1b[37m" : "\x1b[33m--\x1b[37m",
                usb_mounted ? "\x1b[32mReady\x1b[37m" : "\x1b[33m--\x1b[37m");
         printf("Wii Tube:  %s\n", app_path ? app_path : "\x1b[33mNot found (sd:/ or usb:/apps/wiitube/boot.dol)\x1b[37m");
-        printf("WTUB WAD:  %s\n", wad_path ? wad_path : "\x1b[33mNot found (sd:/ or usb:/wad/WiiTube_Forwarder_WTUB.wad)\x1b[37m");
+        printf("WTUB WAD:  \x1b[32mEmbedded (%u bytes)\x1b[37m\n", (unsigned)wad_sz);
         printf("Channel:   %s\n\n", installed ? "\x1b[32mInstalled\x1b[37m" : "\x1b[37mNot installed\x1b[37m");
 
         printf("Safety: Always have BootMii + Priiloader installed first.\n\n");
@@ -441,19 +428,11 @@ int main(int argc, char **argv) {
                     printf("This installer is for original Wii only.\n");
                     printf("Installing a Wii channel WAD on Wii U vWii can brick vWii.\n");
                     wait_key(NULL);
-                } else if (!wad_path) {
-                    printf("\x1b[2J\x1b[H");
-                    printf("\x1b[33mWAD file not found.\x1b[37m\n\n");
-                    printf("Place your verified WiiTube_Forwarder_WTUB.wad at:\n");
-                    printf("  sd:/wad/WiiTube_Forwarder_WTUB.wad\n");
-                    printf("  (or usb:/wad/WiiTube_Forwarder_WTUB.wad)\n\n");
-                    printf("Pack it using forwarder.dol from Wii Tube Channel Installer 1.0.0.\n");
-                    wait_key(NULL);
                 } else if (confirm_prompt(
-                    "Confirm Channel Install",
-                    "Install Wii Tube Forwarder (WTUB) to Wii NAND?",
-                    wad_path)) {
-                    install_wad(wad_path);
+                    "Would you like to install WiiTube Channel to your Wii?",
+                    "This installs the embedded WTUB forwarder channel to Wii NAND.",
+                    "Make sure BootMii + Priiloader are installed first.")) {
+                    install_embedded_wad();
                 }
             } else if (cursor == 1) {
                 if (vwii) {
