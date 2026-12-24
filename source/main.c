@@ -1,5 +1,5 @@
 /*
- * Wii Tube Channel Installer v1.2.1
+ * Wii Tube Channel Installer v1.2.2
  * 1-click Homebrew Channel installer for the Wii Tube Forwarder channel (WTUB).
  *
  * - Embeds Wii Tube - WTUB.wad directly inside boot.dol (also supports an
@@ -195,7 +195,7 @@ static void read_buttons(uint32_t *pressed) {
 
 static bool confirm_prompt(const char *title, const char *line1, const char *line2) {
     printf("\x1b[2J\x1b[H");
-    printf("\x1b[41;37m  Wii Tube Channel Installer v1.2.1  \x1b[40;37m\n\n");
+    printf("\x1b[41;37m  Wii Tube Channel Installer v1.2.2  \x1b[40;37m\n\n");
     printf("\x1b[33m%s\x1b[37m\n\n", title);
     printf("%s\n", line1);
     if (line2) printf("%s\n", line2);
@@ -490,7 +490,7 @@ int main(int argc, char **argv) {
         const size_t wad_sz = (size_t)(wtub_wad_end - wtub_wad);
 
         printf("\x1b[2J\x1b[H");
-        printf("\x1b[41;37m  Wii Tube Channel Installer v1.2.1  \x1b[40;37m\n\n");
+        printf("\x1b[41;37m  Wii Tube Channel Installer v1.2.2  \x1b[40;37m\n\n");
 
         printf("Console:   %s  (IOS%d)\n",
                vwii ? "\x1b[31mWii U (vWii) - BLOCKED\x1b[37m" : "\x1b[32mOriginal Wii\x1b[37m",
