@@ -134,7 +134,7 @@ static void read_buttons(uint32_t *pressed) {
     if ((w & WPAD_BUTTON_A)    || (g & PAD_BUTTON_A))     out |= 4U;
     if ((w & WPAD_BUTTON_B)    || (g & PAD_BUTTON_B))     out |= 8U;
     if ((w & WPAD_BUTTON_HOME) || (g & PAD_BUTTON_START)) out |= 16U;
-    if ((w & WPAD_BUTTON_1)    || (g & WPAD_BUTTON_X))     out |= 32U;
+    if ((w & WPAD_BUTTON_1)    || (g & PAD_BUTTON_X))      out |= 32U;
 
     *pressed = out;
 }
