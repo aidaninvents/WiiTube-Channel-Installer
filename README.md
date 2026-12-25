@@ -18,6 +18,3 @@ Safe Homebrew Channel installer and uninstaller for the **Wii Tube Forwarder Cha
 
 ## Building
 Compiled in GitHub Actions using `ghcr.io/extremscorner/libogc2:latest` via [`.github/workflows/build.yml`](.github/workflows/build.yml).
-
-## Open Shop Channel (OSC)
-See [`osc/wiitube-installer.json`](osc/wiitube-installer.json) for the `RiftWii/apps` submission manifest.
